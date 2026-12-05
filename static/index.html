@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vigil</title>
+<style>
+  :root { --bg:#fafaf9; --fg:#1c1917; --mut:#78716c; --card:#fff; --line:#e7e5e4; --acc:#2563eb; --bad:#dc2626; --ok:#16a34a; --warn:#d97706; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0c0a09; --fg:#f5f5f4; --mut:#a8a29e; --card:#1c1917; --line:#292524; --acc:#60a5fa; --bad:#f87171; --ok:#4ade80; --warn:#fbbf24; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--fg); }
+  header { display:flex; align-items:baseline; gap:12px; padding:14px 20px; border-bottom:1px solid var(--line); }
+  h1 { font-size:18px; margin:0; letter-spacing:.2px; }
+  header span { color:var(--mut); }
+  main { display:grid; gap:14px; padding:16px 20px; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; min-width:0; }
+  .card h2 { font-size:12px; text-transform:uppercase; letter-spacing:.6px; color:var(--mut); margin:0 0 10px; font-weight:600; }
+  .wide { grid-column:1/-1; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; }
+  .stat b { display:block; font-size:22px; font-variant-numeric:tabular-nums; }
+  .stat small { color:var(--mut); }
+  canvas { width:100%; height:260px; display:block; }
+  select { background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:5px 8px; font:inherit; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th,td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--mut); font-weight:500; font-size:12px; }
+  tr.click { cursor:pointer; } tr.click:hover { background:var(--bg); }
+  .badge { padding:1px 7px; border-radius:99px; font-size:12px; border:1px solid currentColor; }
+  .spike { color:var(--bad); } .burst { color:var(--warn); } .level_shift { color:var(--acc); }
+  .scroll { overflow-x:auto; max-height:320px; overflow-y:auto; }
+  .row { display:flex; gap:8px; align-items:center; margin-bottom:8px; flex-wrap:wrap; }
+</style>
+</head>
+<body>
+<header><h1>Vigil</h1><span>streaming anomaly detection · <span id="ready">…</span></span></header>
+<main>
+  <section class="card wide"><h2>Engine</h2><div class="stats" id="stats"></div></section>
+  <section class="card wide">
+    <h2>Series</h2>
+    <div class="row">
+      <select id="series"></select>
+      <select id="win"><option value="300000">last 5 min</option><option value="3600000" selected>last 1 h</option><option value="21600000">last 6 h</option><option value="86400000">last 24 h</option></select>
+      <span id="meta" style="color:var(--mut)"></span>
+    </div>
+    <canvas id="chart"></canvas>
+  </section>
+  <section class="card wide"><h2>Recent anomalies (click to inspect)</h2><div class="scroll"><table id="alerts"><thead><tr><th>time</th><th>series</th><th>kind</th><th>value</th><th>expected</th><th>z</th></tr></thead><tbody></tbody></table></div></section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const API_BASE = new URLSearchParams(location.search).get('api')?.replace(/\/+$/, '') || '';
+const api = (path) => `${API_BASE}${path}`;
+let alerts = [], prev = null;
+const fmt = (n) => n >= 1e9 ? (n/1e9).toFixed(2)+'G' : n >= 1e6 ? (n/1e6).toFixed(2)+'M' : n >= 1e3 ? (n/1e3).toFixed(1)+'k' : String(Math.round(n*100)/100);
+
+async function metrics() {
+  const t = await (await fetch(api('/metrics'))).text();
+  const m = {}; for (const l of t.split('\n')) { if (l[0] === '#' || !l) continue; const i = l.lastIndexOf(' '); m[l.slice(0, i)] = parseFloat(l.slice(i+1)); }
+  const now = performance.now();
+  let rate = null; if (prev) rate = (m.vigil_points_accepted_total - prev.v) / ((now - prev.t) / 1000); prev = { v: m.vigil_points_accepted_total, t: now };
+  const q = (m['vigil_write_seconds_sum'] / Math.max(1, m['vigil_write_seconds_count'])) * 1000;
+  const items = [
+    ['points/s', rate == null ? '–' : fmt(rate)], ['points total', fmt(m.vigil_points_accepted_total)], ['series', fmt(m.vigil_series)],
+    ['avg write', q.toFixed(2) + ' ms'], ['shed (429)', fmt(m.vigil_write_429_total)],
+    ['alerts', fmt(['spike','burst','level_shift'].reduce((a,k)=>a+(m['vigil_alerts_total{kind="'+k+'"}']||0),0))],
+    ['compressed', fmt(m.vigil_chunk_bytes/1024/1024)+' MiB'], ['failed shards', String(m.vigil_shards_failed)],
+  ];
+  $('stats').innerHTML = items.map(([k,v]) => `<div class="stat"><b>${v}</b><small>${k}</small></div>`).join('');
+  const r = await fetch(api('/readyz')); $('ready').textContent = r.ok ? 'ready' : 'NOT READY'; $('ready').style.color = r.ok ? 'var(--ok)' : 'var(--bad)';
+}
+
+async function loadSeries() {
+  const d = await (await fetch(api('/api/v1/series?limit=500'))).json();
+  const sel = $('series'), cur = sel.value;
+  const names = d.series.sort((a, b) => (b.startsWith('vigil.self') - a.startsWith('vigil.self')) || a.localeCompare(b));
+  if (names.join() === [...sel.options].map(o => o.value).join()) return;
+  sel.textContent = '';
+  for (const n of names) { const o = document.createElement('option'); o.textContent = n; sel.appendChild(o); }
+  if (names.includes(cur)) sel.value = cur;
+}
+
+async function loadAlerts() {
+  const d = await (await fetch(api('/api/v1/anomalies?limit=50'))).json();
+  alerts = d.alerts;
+  const tb = $('alerts').tBodies[0]; tb.textContent = '';
+  for (const a of alerts) {
+    const tr = document.createElement('tr'); tr.className = 'click';
+    const cells = [new Date(a.ts).toLocaleTimeString(), a.series, null, a.value.toFixed(2), a.expected.toFixed(2), a.z.toFixed(1)];
+    cells.forEach((c, i) => { const td = document.createElement('td'); if (i === 2) { const b = document.createElement('span'); b.className = 'badge ' + a.kind; b.textContent = a.kind.replace('_', ' '); td.appendChild(b); } else td.textContent = c; tr.appendChild(td); });
+    tr.onclick = () => { if (![...$('series').options].some(o => o.value === a.series)) return; $('series').value = a.series; draw(); };
+    tb.appendChild(tr);
+  }
+}
+
+async function draw() {
+  const s = $('series').value; if (!s) return;
+  const from = Date.now() - parseInt($('win').value);
+  const d = await (await fetch(api(`/api/v1/query?series=${encodeURIComponent(s)}&from=${from}&limit=5000`))).json();
+  const pts = d.points; const cv = $('chart'); const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight; cv.width = w * dpr; cv.height = h * dpr;
+  const g = cv.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
+  const css = getComputedStyle(document.documentElement);
+  $('meta').textContent = pts.length + ' points';
+  if (pts.length < 2) { g.fillStyle = css.getPropertyValue('--mut'); g.fillText('no data in window', 12, 20); return; }
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const x0 = xs[0], x1 = xs[xs.length-1]; let y0 = Math.min(...ys), y1 = Math.max(...ys); if (y0 === y1) { y0 -= 1; y1 += 1; }
+  const pad = (y1 - y0) * 0.08; y0 -= pad; y1 += pad;
+  const X = (t) => 44 + (t - x0) / (x1 - x0) * (w - 54), Y = (v) => h - 22 - (v - y0) / (y1 - y0) * (h - 34);
+  g.strokeStyle = css.getPropertyValue('--line'); g.fillStyle = css.getPropertyValue('--mut'); g.font = '11px system-ui'; g.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) { const v = y0 + (y1 - y0) * i / 4, y = Y(v); g.beginPath(); g.moveTo(44, y); g.lineTo(w - 10, y); g.stroke(); g.fillText(fmt(v), 4, y + 3); }
+  g.strokeStyle = css.getPropertyValue('--acc'); g.lineWidth = 1.5; g.beginPath();
+  pts.forEach((p, i) => i ? g.lineTo(X(p[0]), Y(p[1])) : g.moveTo(X(p[0]), Y(p[1]))); g.stroke();
+  g.fillStyle = css.getPropertyValue('--bad');
+  for (const a of alerts) if (a.series === s && a.ts >= x0 && a.ts <= x1) { g.beginPath(); g.arc(X(a.ts), Y(a.value), 4.5, 0, 7); g.fill(); }
+  g.fillStyle = css.getPropertyValue('--mut'); g.fillText(new Date(x0).toLocaleTimeString(), 44, h - 6); g.fillText(new Date(x1).toLocaleTimeString(), w - 70, h - 6);
+}
+
+async function tick() { try { await Promise.all([metrics(), loadSeries(), loadAlerts()]); await draw(); } catch (e) { $('ready').textContent = 'unreachable'; } }
+$('series').onchange = draw; $('win').onchange = draw; window.onresize = draw;
+tick(); setInterval(tick, 2000);
+</script>
+</body>
+</html>
