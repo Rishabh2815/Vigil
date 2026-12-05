@@ -1,8 +1,8 @@
 # Vigil
 
-**A streaming anomaly-detection time-series engine in Rust.** It ingests metrics over HTTP, stores them in
-Gorilla-compressed chunks behind a crash-safe WAL, runs an online ML detector on every point as it arrives, and
-watches *itself* with the same detectors. Single binary, no external dependencies, no Python.
+Vigil is a small Rust time-series engine that keeps your metrics close, calls out weird behavior as it happens, and gives you a clear view with Prometheus and Grafana.
+
+Under the hood, it ingests metrics over HTTP, stores them in Gorilla-compressed chunks behind a crash-safe WAL, runs an online ML detector on every point as it arrives, and watches *itself* with the same detectors. It is a single binary with no external runtime dependencies.
 
 ```
 curl -X POST localhost:8080/api/v1/write --data-binary $'api.latency_ms 1796444555000 101.2\napi.latency_ms 1796444556000 190.0\n'

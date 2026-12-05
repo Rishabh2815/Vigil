@@ -1,41 +1,30 @@
-# fly.toml app configuration file generated for vigil-akeghw on 2026-12-05T11:05:32Z
-#
-# See https://docs.fly.io/reference/configuration for information about how to use this file.
-#
-
-app = 'vigil-akeghw'
-primary_region = 'iad'
-
+# fly launch --copy-config --no-deploy && fly volumes create vigil_data --size 3 && fly deploy
+app = "vigil-demo"
+primary_region = "sin"
 [build]
-  dockerfile = 'Dockerfile'
-
+  dockerfile = "Dockerfile"
 [env]
-  VIGIL_ADDR = '0.0.0.0:8080'
-  VIGIL_DATA_DIR = '/data'
-  VIGIL_FSYNC = 'interval:100'
-  VIGIL_SHARDS = '1'
-
-[[mounts]]
-  source = 'vigil_data'
-  destination = '/data'
-
+  VIGIL_ADDR = "0.0.0.0:8080"
+  VIGIL_DATA_DIR = "/data"
+  VIGIL_SHARDS = "1"
+  VIGIL_FSYNC = "interval:100"
+[mounts]
+  source = "vigil_data"
+  destination = "/data"
 [http_service]
   internal_port = 8080
   force_https = true
-  auto_stop_machines = 'off'
+  auto_stop_machines = "off"
   min_machines_running = 1
-
   [[http_service.checks]]
-    interval = '10s'
-    timeout = '2s'
-    grace_period = '20s'
-    method = 'GET'
-    path = '/readyz'
-
-[[vm]]
-  size = 'shared-cpu-1x'
-  memory = '512mb'
-
-[[metrics]]
+    grace_period = "20s"
+    interval = "10s"
+    method = "GET"
+    path = "/readyz"
+    timeout = "2s"
+[metrics]
   port = 8080
-  path = '/metrics'
+  path = "/metrics"
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
