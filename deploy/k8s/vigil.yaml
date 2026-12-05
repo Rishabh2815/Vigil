@@ -1,0 +1,48 @@
+# Single-node by design (see docs/ARCHITECTURE.md "Scaling & what this is not"): one StatefulSet replica
+# owning one PVC. Horizontal scale = more independent Vigil instances sharded by series name at the client/LB.
+apiVersion: v1
+kind: Service
+metadata: { name: vigil, labels: { app: vigil } }
+spec:
+  clusterIP: None
+  selector: { app: vigil }
+  ports: [{ name: http, port: 8080, targetPort: 8080 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: vigil }
+spec:
+  serviceName: vigil
+  replicas: 1
+  selector: { matchLabels: { app: vigil } }
+  template:
+    metadata:
+      labels: { app: vigil }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8080", prometheus.io/path: /metrics }
+    spec:
+      terminationGracePeriodSeconds: 60   # drain queues + fsync before SIGKILL
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: vigil
+          image: ghcr.io/YOUR_ORG/vigil:0.1.0
+          ports: [{ name: http, containerPort: 8080 }]
+          env:
+            - { name: VIGIL_SHARDS, value: "4" }          # == CPU request; pinned in the data dir
+            - { name: VIGIL_FSYNC, value: "interval:100" }
+            - { name: VIGIL_MAX_SERIES, value: "100000" }
+          resources:
+            requests: { cpu: "4", memory: 2Gi }
+            limits: { memory: 2Gi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
+          volumeMounts: [{ name: data, mountPath: /data }]
+          startupProbe: { httpGet: { path: /healthz, port: http }, failureThreshold: 60, periodSeconds: 5 }   # WAL replay can take a while
+          readinessProbe: { httpGet: { path: /readyz, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10, failureThreshold: 6 }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: ["ReadWriteOnce"], resources: { requests: { storage: 20Gi } } }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: vigil }
+spec: { maxUnavailable: 1, selector: { matchLabels: { app: vigil } } }
