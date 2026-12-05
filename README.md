@@ -44,6 +44,15 @@ docker compose --profile load up         # + synthetic load
 make test | make e2e | make chaos | make bench | make eval
 ```
 
+## Repository layout
+
+- `src/`: Rust library, service binary, and command-line tools.
+- `static/`: built-in web dashboard.
+- `deploy/`: Prometheus, Grafana, and Kubernetes configuration; Fly settings are in the root `fly.toml`.
+- `docs/`: architecture, ML, benchmarks, operations, and security notes. Start at [the docs index](docs/README.md).
+- `scripts/`: end-to-end, chaos, mutation, and benchmark helpers.
+- `tests/`: integration and failure-recovery tests.
+
 ## API
 
 | | |
