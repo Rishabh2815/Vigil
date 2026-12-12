@@ -69,6 +69,9 @@ fn env<T: std::str::FromStr>(key: &str) -> Result<Option<T>, String> {
 impl Config {
     pub fn from_env() -> Result<Config, String> {
         let mut c = Config::default();
+        if let Some(port) = env::<u16>("PORT")? {
+            c.addr = format!("0.0.0.0:{port}");
+        }
         if let Some(v) = env::<String>("VIGIL_ADDR")? {
             c.addr = v;
         }

@@ -14,8 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
  && mkdir /data && chown vigil /data
 COPY --from=build /src/target/release/vigil /src/target/release/vigil-load /usr/local/bin/
 USER vigil
-ENV VIGIL_ADDR=0.0.0.0:8080 VIGIL_DATA_DIR=/data
-VOLUME /data
+ENV VIGIL_DATA_DIR=/data
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=2s --start-period=20s --retries=3 CMD curl -fs http://127.0.0.1:8080/readyz || exit 1
 # SIGTERM -> graceful drain + fsync. Use `docker stop -t 30` (default 10 s may be short after a big WAL).
