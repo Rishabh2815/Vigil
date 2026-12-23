@@ -1,5 +1,8 @@
 {
   "private": true,
+  "scripts": {
+    "vercel-build": "node -e \"console.log('Static dashboard is ready in static/')\""
+  },
   "devDependencies": {
     "railway": "*"
   }
