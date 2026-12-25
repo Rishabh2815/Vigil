@@ -134,6 +134,12 @@ pub struct Metrics {
     pub chunk_bytes: Gauge,
     pub inflight: Gauge,
     pub shard_failed: Gauge,
+    /// Number of recent per-series forecast samples retained for chart overlays.
+    pub forecast_history_samples: Gauge,
+    /// Payload bytes for populated expected/sigma samples (excludes allocator overhead).
+    pub forecast_history_payload_bytes: Gauge,
+    /// Reserved ring capacity for forecast history (excludes allocator metadata).
+    pub forecast_history_capacity_bytes: Gauge,
     pub queue_depth: Vec<Gauge>,
     pub write_seconds: Histogram,
     pub query_seconds: Histogram,
@@ -167,6 +173,9 @@ impl Metrics {
             chunk_bytes: Default::default(),
             inflight: Default::default(),
             shard_failed: Default::default(),
+            forecast_history_samples: Default::default(),
+            forecast_history_payload_bytes: Default::default(),
+            forecast_history_capacity_bytes: Default::default(),
             queue_depth: (0..shards).map(|_| Gauge::default()).collect(),
             write_seconds: Default::default(),
             query_seconds: Default::default(),
@@ -234,6 +243,9 @@ impl Metrics {
         g(&mut o, "vigil_chunk_bytes", "Compressed bytes held in sealed chunks.", self.chunk_bytes.get());
         g(&mut o, "vigil_inflight_requests", "HTTP requests in flight.", self.inflight.get());
         g(&mut o, "vigil_shards_failed", "Shards that failed closed after a WAL error.", self.shard_failed.get());
+        g(&mut o, "vigil_forecast_history_samples", "Recent expected/sigma samples retained in memory.", self.forecast_history_samples.get());
+        g(&mut o, "vigil_forecast_history_payload_bytes", "Payload bytes used by populated forecast samples, excluding container overhead.", self.forecast_history_payload_bytes.get());
+        g(&mut o, "vigil_forecast_history_capacity_bytes", "Reserved forecast ring capacity across active series, excluding allocator metadata.", self.forecast_history_capacity_bytes.get());
         let _ = writeln!(o, "# HELP vigil_queue_depth Messages queued per shard.\n# TYPE vigil_queue_depth gauge");
         for (i, q) in self.queue_depth.iter().enumerate() {
             let _ = writeln!(o, "vigil_queue_depth{{shard=\"{i}\"}} {}", q.get());

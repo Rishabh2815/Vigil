@@ -219,6 +219,8 @@ struct QueryParams {
     from: Option<i64>,
     to: Option<i64>,
     limit: Option<usize>,
+    #[serde(default)]
+    include_forecast: bool,
 }
 
 async fn query(State(st): State<Arc<AppState>>, Query(q): Query<QueryParams>) -> Response {
@@ -230,13 +232,30 @@ async fn query(State(st): State<Arc<AppState>>, Query(q): Query<QueryParams>) ->
         Err(r) => return r,
     };
     let limit = q.limit.unwrap_or(10_000).clamp(1, 100_000);
-    let r = st.engine.query(&q.series, q.from.unwrap_or(0), q.to.unwrap_or(i64::MAX), limit).await;
+    let result = if q.include_forecast {
+        st.engine.query_with_forecast(&q.series, q.from.unwrap_or(0), q.to.unwrap_or(i64::MAX), limit).await
+            .map(|samples| {
+                let points: Vec<[serde_json::Value; 2]> = samples.iter()
+                    .map(|sample| [sample.ts.into(), sample.value.into()]).collect();
+                let forecast: Vec<serde_json::Value> = samples.iter().map(|sample| {
+                    match sample.forecast {
+                        Some(f) => serde_json::json!({ "ts": f.ts, "expected": f.expected, "sigma": f.sigma }),
+                        None => serde_json::Value::Null,
+                    }
+                }).collect();
+                serde_json::json!({ "series": q.series, "points": points, "forecast": forecast })
+            })
+    } else {
+        st.engine.query(&q.series, q.from.unwrap_or(0), q.to.unwrap_or(i64::MAX), limit).await
+            .map(|samples| {
+                let points: Vec<[serde_json::Value; 2]> = samples.into_iter()
+                    .map(|(t, v)| [t.into(), v.into()]).collect();
+                serde_json::json!({ "series": q.series, "points": points })
+            })
+    };
     m.query_seconds.observe(t0.elapsed());
-    match r {
-        Ok(pts) => {
-            let arr: Vec<[serde_json::Value; 2]> = pts.into_iter().map(|(t, v)| [t.into(), v.into()]).collect();
-            json(StatusCode::OK, serde_json::json!({ "series": q.series, "points": arr }).to_string())
-        }
+    match result {
+        Ok(body) => json(StatusCode::OK, body.to_string()),
         Err(e) => engine_err(m, e),
     }
 }

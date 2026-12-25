@@ -1,6 +1,7 @@
 mod common;
 use common::*;
 use std::sync::Arc;
+use vigil::engine::{ForecastSample, FORECAST_HISTORY_CAPACITY};
 use vigil::{Engine, EngineError};
 
 fn series_name(i: usize) -> String {
@@ -33,6 +34,43 @@ async fn write_then_query_roundtrip() {
     assert_eq!(got.len(), 10);
     let got = eng.query(&series_name(0), 0, i64::MAX, 7).await.unwrap();
     assert_eq!(got.len(), 7);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forecast_history_is_bounded_and_aligned_with_query_points() {
+    let dir = tmpdir("forecast");
+    let mut config = cfg(&dir);
+    config.shards = 1;
+    let engine = Engine::open(config).unwrap();
+    let t0 = base_ts();
+    for start in (0..600i64).step_by(40) {
+        let batch: Vec<_> = (start..(start + 40).min(600))
+            .map(|i| pt("host.api.cpu", t0 + i * 1000, 30.0 + (i as f64 / 7.0).sin()))
+            .collect();
+        engine.write(batch).await.unwrap();
+    }
+    assert_eq!(engine.metrics.forecast_history_samples.get(), FORECAST_HISTORY_CAPACITY as i64);
+    assert_eq!(
+        engine.metrics.forecast_history_payload_bytes.get(),
+        (FORECAST_HISTORY_CAPACITY * std::mem::size_of::<ForecastSample>()) as i64
+    );
+    let rows = engine.query_with_forecast("host.api.cpu", 0, i64::MAX, 1000).await.unwrap();
+    assert_eq!(rows.len(), 600);
+    assert!(rows[..600 - FORECAST_HISTORY_CAPACITY].iter().all(|row| row.forecast.is_none()));
+    assert!(rows[600 - FORECAST_HISTORY_CAPACITY..].iter().all(|row| row.forecast.is_some()));
+    for row in rows.iter().rev().take(FORECAST_HISTORY_CAPACITY) {
+        let forecast = row.forecast.unwrap();
+        assert_eq!(forecast.ts, row.ts);
+        assert!(forecast.expected.is_finite());
+        assert!(forecast.sigma.is_finite() && forecast.sigma > 0.0);
+    }
+    engine.shutdown();
+    let mut restart_config = cfg(&dir);
+    restart_config.shards = 1;
+    let restarted = Engine::open(restart_config).unwrap();
+    assert_eq!(restarted.metrics.forecast_history_samples.get(), FORECAST_HISTORY_CAPACITY as i64);
+    let replayed = restarted.query_with_forecast("host.api.cpu", 0, i64::MAX, 1000).await.unwrap();
+    assert!(replayed.iter().rev().take(FORECAST_HISTORY_CAPACITY).all(|row| row.forecast.is_some()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

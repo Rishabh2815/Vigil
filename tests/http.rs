@@ -210,6 +210,61 @@ async fn query_edge_cases() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn query_can_opt_in_to_aligned_forecast_history() {
+    let (_e, addr) = start(|_| {}).await;
+    let t0 = base_ts();
+    let body: String = (0..8).map(|i| format!("api.service.host.cpu {} {}\n", t0 + i * 1000, 20 + i)).collect();
+    let written = req(addr, "POST", "/api/v1/write", None, body.as_bytes()).await;
+    assert_eq!(written.status, 200, "{}", written.body);
+
+    let plain = req(addr, "GET", "/api/v1/query?series=api.service.host.cpu", None, b"").await;
+    assert_eq!(plain.status, 200);
+    assert!(json(&plain).get("forecast").is_none(), "legacy response stays unchanged");
+
+    let with_forecast = req(
+        addr,
+        "GET",
+        "/api/v1/query?series=api.service.host.cpu&include_forecast=true",
+        None,
+        b"",
+    )
+    .await;
+    assert_eq!(with_forecast.status, 200, "{}", with_forecast.body);
+    let response = json(&with_forecast);
+    assert_eq!(response["points"].as_array().unwrap().len(), 8);
+    let forecast = response["forecast"].as_array().unwrap();
+    assert_eq!(forecast.len(), 8, "forecast slots must align with points");
+    assert_eq!(forecast[0], serde_json::Value::Null, "first forecast is unavailable");
+    assert_eq!(forecast[1]["ts"], t0 + 1000);
+    assert!(forecast[1]["expected"].as_f64().unwrap().is_finite());
+    assert!(forecast[1]["sigma"].as_f64().unwrap().is_finite());
+
+    let stats = req(addr, "GET", "/metrics", None, b"").await;
+    assert!(stats.body.contains("vigil_forecast_history_samples 7"));
+    assert!(stats.body.contains("vigil_forecast_history_payload_bytes 168"));
+    assert!(stats.body.contains("vigil_forecast_history_capacity_bytes 3072"));
+
+    let more: String = (8..180).map(|i| format!("api.service.host.cpu {} {}\n", t0 + i * 1000, 20 + i)).collect();
+    let written = req(addr, "POST", "/api/v1/write", None, more.as_bytes()).await;
+    assert_eq!(written.status, 200, "{}", written.body);
+    let stats = req(addr, "GET", "/metrics", None, b"").await;
+    assert!(stats.body.contains("vigil_forecast_history_samples 128"));
+    assert!(stats.body.contains("vigil_forecast_history_payload_bytes 3072"));
+    assert!(stats.body.contains("vigil_forecast_history_capacity_bytes 3072"));
+    let bounded = req(
+        addr,
+        "GET",
+        "/api/v1/query?series=api.service.host.cpu&include_forecast=true",
+        None,
+        b"",
+    )
+    .await;
+    let rows = json(&bounded)["forecast"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), 180);
+    assert_eq!(rows.iter().filter(|row| !row.is_null()).count(), 128);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn metrics_exposition_is_well_formed() {
     let (_e, a) = start(|_| {}).await;
     req(a, "POST", "/api/v1/write", None, format!("m {} 1\n", base_ts()).as_bytes()).await;

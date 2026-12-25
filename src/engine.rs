@@ -137,12 +137,31 @@ struct Sealed {
     max_ts: i64,
 }
 
+/// Recent detector forecasts retained for graph overlays. At 128 entries and
+/// 24 bytes per sample, payload overhead is bounded to 3 KiB per active series.
+pub const FORECAST_HISTORY_CAPACITY: usize = 128;
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ForecastSample {
+    pub ts: i64,
+    pub expected: f64,
+    pub sigma: f64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct QuerySample {
+    pub ts: i64,
+    pub value: f64,
+    pub forecast: Option<ForecastSample>,
+}
+
 struct Series {
     sealed: VecDeque<Sealed>,
     open: Encoder,
     open_min: i64,
     last_ts: i64,
     has_points: bool,
+    forecasts: VecDeque<ForecastSample>,
     det: Detector,
 }
 
@@ -176,10 +195,14 @@ impl Core {
                     open_min: 0,
                     last_ts: 0,
                     has_points: false,
+                    forecasts: VecDeque::with_capacity(FORECAST_HISTORY_CAPACITY),
                     det: Detector::new(&self.ctx),
                 },
             );
             self.metrics.series.add(1);
+            self.metrics.forecast_history_capacity_bytes.add(
+                (FORECAST_HISTORY_CAPACITY * std::mem::size_of::<ForecastSample>()) as i64,
+            );
         }
         let s = self.series.get_mut(name).expect("just inserted");
         if s.has_points && ts <= s.last_ts {
@@ -187,6 +210,16 @@ impl Core {
         }
 
         let verdict = s.det.observe(&self.ctx, v);
+        if verdict.sigma.is_finite() && verdict.sigma > 0.0 {
+            if s.forecasts.len() == FORECAST_HISTORY_CAPACITY {
+                s.forecasts.pop_front();
+                self.metrics.forecast_history_samples.add(-1);
+                self.metrics.forecast_history_payload_bytes.add(-(std::mem::size_of::<ForecastSample>() as i64));
+            }
+            s.forecasts.push_back(ForecastSample { ts, expected: verdict.expected, sigma: verdict.sigma });
+            self.metrics.forecast_history_samples.add(1);
+            self.metrics.forecast_history_payload_bytes.add(std::mem::size_of::<ForecastSample>() as i64);
+        }
         if verdict.alert && !replay {
             if let Some(kind) = verdict.kind {
                 match kind {
@@ -259,6 +292,16 @@ impl Core {
         out
     }
 
+    fn query_with_forecast(&self, name: &str, from: i64, to: i64, limit: usize) -> Vec<QuerySample> {
+        let Some(series) = self.series.get(name) else { return Vec::new() };
+        let forecasts: HashMap<i64, ForecastSample> =
+            series.forecasts.iter().map(|sample| (sample.ts, *sample)).collect();
+        self.query(name, from, to, limit)
+            .into_iter()
+            .map(|(ts, value)| QuerySample { ts, value, forecast: forecasts.get(&ts).copied() })
+            .collect()
+    }
+
     /// All retained points of every series as WAL frames (for compaction).
     fn compaction_frames(&self) -> impl Iterator<Item = Vec<u8>> + '_ {
         const PER_FRAME: usize = 4096;
@@ -287,6 +330,7 @@ impl Core {
 enum Msg {
     Write { points: Vec<Point>, ack: Option<oneshot::Sender<WriteResult>> },
     Query { series: String, from: i64, to: i64, limit: usize, reply: oneshot::Sender<Vec<(i64, f64)>> },
+    QueryWithForecast { series: String, from: i64, to: i64, limit: usize, reply: oneshot::Sender<Vec<QuerySample>> },
     ListSeries { limit: usize, reply: oneshot::Sender<Vec<String>> },
     Shutdown { done: std::sync::mpsc::Sender<()> },
 }
@@ -495,6 +539,9 @@ fn shard_main(
                 }
                 Msg::Query { series, from, to, limit, reply } => {
                     let _ = reply.send(sh.core.query(&series, from, to, limit));
+                }
+                Msg::QueryWithForecast { series, from, to, limit, reply } => {
+                    let _ = reply.send(sh.core.query_with_forecast(&series, from, to, limit));
                 }
                 Msg::ListSeries { limit, reply } => {
                     let names: Vec<String> = sh.core.series.keys().take(limit).cloned().collect();
@@ -751,6 +798,42 @@ impl Engine {
         }
         match tokio::time::timeout(Duration::from_secs(10), rx).await {
             Ok(Ok(v)) => Ok(v),
+            Ok(Err(_)) => Err(EngineError::ShardFailed),
+            Err(_) => Err(EngineError::Timeout),
+        }
+    }
+
+    pub async fn query_with_forecast(
+        &self,
+        series: &str,
+        from: i64,
+        to: i64,
+        limit: usize,
+    ) -> Result<Vec<QuerySample>, EngineError> {
+        if !valid_series_name(series) {
+            return Ok(Vec::new());
+        }
+        let i = shard_of(series, self.shards.len());
+        let (tx, rx) = oneshot::channel();
+        self.metrics.queue_depth[i].add(1);
+        match self.shards[i].tx.try_send(Msg::QueryWithForecast {
+            series: series.to_owned(),
+            from,
+            to,
+            limit,
+            reply: tx,
+        }) {
+            Ok(()) => {}
+            Err(e) => {
+                self.metrics.queue_depth[i].add(-1);
+                return Err(match e {
+                    TrySendError::Full(_) => EngineError::Timeout,
+                    TrySendError::Disconnected(_) => EngineError::ShardFailed,
+                });
+            }
+        }
+        match tokio::time::timeout(Duration::from_secs(10), rx).await {
+            Ok(Ok(samples)) => Ok(samples),
             Ok(Err(_)) => Err(EngineError::ShardFailed),
             Err(_) => Err(EngineError::Timeout),
         }
