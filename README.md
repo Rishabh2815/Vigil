@@ -44,6 +44,15 @@ docker compose --profile load up         # + synthetic load
 make test | make e2e | make chaos | make bench | make eval
 ```
 
+## Built-in dashboard
+
+Open [http://localhost:8080/](http://localhost:8080/) after starting Vigil. The dashboard is served by the Vigil API itself and uses the same-origin API by default; use **API connection** in the sidebar to configure a separate API origin.
+
+- **Overview** shows ingestion and active-series summaries, observed values and anomalies over time, event details, and engine metrics. Choose a series and time window to inspect its chart; filter or sort events and select a row to see detector context.
+- **Anomalies** provides a dedicated, filterable list of retained detector events.
+- **Metrics** lists active time series and lets you search and select a metric to inspect.
+- The chart supports live refresh, selectable polling intervals, time-range controls, zoom, and event inspection. The dashboard does not change the write or query API contract.
+
 ## Repository layout
 
 - `src/`: Rust library, service binary, and command-line tools.
