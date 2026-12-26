@@ -53,6 +53,20 @@ Open [http://localhost:8080/](http://localhost:8080/) after starting Vigil. The 
 - **Metrics** lists active time series and lets you search and select a metric to inspect.
 - The chart supports live refresh, selectable polling intervals, time-range controls, zoom, and event inspection. The dashboard does not change the write or query API contract.
 
+## Deployment
+
+`vercel.json` configures Vercel to build the repository with its container framework; the root `Dockerfile` runs the Vigil server on port `8080`. Link this repository to the intended Vercel project, configure the production port, then deploy:
+
+```bash
+vercel link
+vercel env add PORT production   # enter 8080 when prompted
+vercel --prod
+```
+
+Vercel deployment of the dashboard/server and deployment of the dashboard’s API origin are separate concerns. The browser calls `/metrics`, `/readyz`, `/api/v1/series`, `/api/v1/anomalies`, and `/api/v1/query` against the configured API origin. Same-origin is the default. For a separate Vigil API host, configure **API connection** in the dashboard and set that API deployment’s `VIGIL_CORS_ORIGIN` to the exact dashboard origin (for example, `https://vigil-akzg.vercel.app`). Verify `/readyz` returns `ready` and `/api/v1/series` returns Vigil JSON before using the host as the dashboard API origin; an HTTP 200 HTML page is not a successful API check.
+
+When using Fly, set `app` in `fly.toml` to a Fly app you control before running `fly deploy`. The app must serve this repository’s Vigil container, not another site.
+
 ## Repository layout
 
 - `src/`: Rust library, service binary, and command-line tools.
